@@ -93,7 +93,13 @@ export const cloudSessionId = (remoteId: string) => `session_${remoteId.replace(
 export const switchLink = (row: SessionRow) =>
   row.hostSessionId === undefined ? undefined : `claude://claude.ai/epitaxy/${encodeURIComponent(row.hostSessionId)}`
 
-// Working sessions first, then the most recently active, ended ones last; one
+// A session no longer running: 'ended' when it exited, 'closed' when the
+// desktop app started it, so the app can reopen it (quitting the app stops
+// every session it runs, and their files go just as when one exits).
+export const isGone = (row: Pick<SessionRow, 'status'>) => row.status === 'ended' || row.status === 'closed'
+const goneStatus = (row: SessionRow) => (row.hostSessionId === undefined ? 'ended' : 'closed')
+
+// Working sessions first, then the most recently active, gone ones last; one
 // row per session.
 export const sortRows = (rows: readonly SessionRow[]): SessionRow[] => {
   const newest = new Map<string, SessionRow>()
@@ -102,7 +108,7 @@ export const sortRows = (rows: readonly SessionRow[]): SessionRow[] => {
     if (seen === undefined || row.updatedAt > seen.updatedAt) newest.set(row.id, row)
   }
   return [...newest.values()].sort((a, b) => {
-    const ended = Number(a.status === 'ended') - Number(b.status === 'ended')
+    const ended = Number(isGone(a)) - Number(isGone(b))
     if (ended !== 0) return ended
     const busy = Number(b.status === 'busy') - Number(a.status === 'busy')
     return busy !== 0 ? busy : b.updatedAt - a.updatedAt
@@ -203,7 +209,9 @@ export const readHistory = (raw: unknown): History => {
     const o = row as Partial<SessionRow & { seenAt: number }> | null
     if (typeof o !== 'object' || o === null || o.id !== id || typeof o.name !== 'string') continue
     if (typeof o.seenAt !== 'number' || typeof o.updatedAt !== 'number' || typeof o.status !== 'string') continue
-    kept[id] = { ...(o as SessionRow & { seenAt: number }), cwd: typeof o.cwd === 'string' ? o.cwd : '' }
+    const seen = { ...(o as SessionRow & { seenAt: number }), cwd: typeof o.cwd === 'string' ? o.cwd : '' }
+    // An earlier version stored every gone session as ended.
+    kept[id] = isGone(seen) ? { ...seen, status: goneStatus(seen) } : seen
   }
   return kept
 }
@@ -219,14 +227,14 @@ export const mergeHistory = (kept: History, found: readonly SessionRow[], at: nu
   const listed = new Set(found.map(row => row.id))
   for (const [id, row] of Object.entries(kept)) {
     if (at - row.seenAt > HISTORY_MS || listed.has(id)) continue
-    if (row.status === 'ended') {
+    if (isGone(row)) {
       history[id] = row
       continue
     }
     const fate = missing(row)
     if (fate === 'drop') continue
     const { pid: _pid, ...rest } = row
-    history[id] = fate === 'keep' ? row : { ...rest, status: 'ended', endedAt: at }
+    history[id] = fate === 'keep' ? row : { ...rest, status: goneStatus(row), endedAt: at }
   }
   // A link or model learned earlier stays when this listing could not learn it
   // again: after a restart, a parent that has since exited is no process.
@@ -256,7 +264,7 @@ export const foldRows = (nested: readonly { row: SessionRow; depth: number }[], 
     hideBelow = undefined
     let under = 0
     while (i + under + 1 < nested.length && nested[i + under + 1]!.depth > depth) under++
-    const isAllEnded = row.status === 'ended' && nested.slice(i + 1, i + 1 + under).every(n => n.row.status === 'ended')
+    const isAllEnded = isGone(row) && nested.slice(i + 1, i + 1 + under).every(n => isGone(n.row))
     const isFolded = under > 0 && (folded[row.id] ?? isAllEnded)
     if (isFolded) hideBelow = depth
     shown.push({ row, depth, under, isFolded })
@@ -282,16 +290,18 @@ export const look = (row: SessionRow, now: number): Look => {
   if (row.status === 'idle') return { dot: '○', label: 'idle', color: 'success', isDim: false }
   if (row.status === 'blocked') return { dot: '◐', label: 'needs input', color: 'warning', isDim: false }
   if (row.status === 'ended') return { dot: '·', label: 'ended', isDim: true }
+  if (row.status === 'closed') return { dot: '·', label: 'closed', isDim: true }
   if (row.status === 'failed') return { dot: '✗', label: 'failed', color: 'error', isDim: false }
   return { dot: '·', label: row.status, isDim: true }
 }
 
 // The pane header: one count per status, drawn with the same dot and color as
-// its rows, so each color means one thing. Ended goes last.
+// its rows, so each color means one thing. Closed and ended go last.
 export const legend = (rows: readonly SessionRow[], now: number): (Look & { count: number })[] => {
   const order = ['busy', 'blocked', 'idle', 'failed']
   const statuses = [...new Set(rows.map(row => row.status))].sort((a, b) => {
-    const rank = (s: string) => (s === 'ended' ? order.length + 1 : order.includes(s) ? order.indexOf(s) : order.length)
+    const rank = (s: string) =>
+      s === 'ended' ? order.length + 2 : s === 'closed' ? order.length + 1 : order.includes(s) ? order.indexOf(s) : order.length
     return rank(a) - rank(b)
   })
   return statuses.map(status => ({

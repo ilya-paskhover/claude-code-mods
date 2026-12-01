@@ -451,6 +451,50 @@ test('Switch opens a desktop session from its link, never this one or a terminal
   ])
 })
 
+test('a gone desktop session is closed, not ended, and an older ended one is read back as closed', () => {
+  const desktop = parseSession(file(1, { hostSessionId: 'local_1' }))!
+  const terminal = parseSession(file(2, {}))!
+  const first = mergeHistory({}, [desktop, terminal], NOW, () => 'ended')
+  const { rows } = mergeHistory(readHistory(JSON.parse(JSON.stringify(first.history))), [], NOW + 60_000, () => 'ended')
+  expect(Object.fromEntries(rows.map(r => [r.id, r.status]))).toEqual({ 's-1': 'closed', 's-2': 'ended' })
+  expect(rows.find(r => r.id === 's-1')).toMatchObject({ hostSessionId: 'local_1', endedAt: NOW + 60_000 })
+  // A history an earlier version wrote, every gone session stored as ended.
+  const old = readHistory({ 's-1': { ...desktop, pid: undefined, status: 'ended', seenAt: NOW }, 's-2': { ...terminal, pid: undefined, status: 'ended', seenAt: NOW } })
+  expect([old['s-1']!.status, old['s-2']!.status]).toEqual(['closed', 'ended'])
+  // Reopened by the app: a new file under the same id brings it back.
+  const back = mergeHistory(old, [{ ...desktop, pid: 7 }], NOW, () => 'ended').rows.find(r => r.id === 's-1')!
+  expect(back.status).toBe('idle')
+  expect(sortRows([{ ...desktop, status: 'closed' }, { ...terminal, updatedAt: NOW - 1 }]).map(r => r.id)).toEqual(['s-2', 's-1'])
+  expect(look({ ...desktop, status: 'closed' }, NOW)).toEqual({ dot: '·', label: 'closed', isDim: true })
+})
+
+test('after the desktop app quits, its sessions show closed with Switch and hide with ended ones', async ($, on) => {
+  const gone = (pid: number, fields: Record<string, unknown>) => ({ ...parseSession(file(pid, fields))!, seenAt: NOW - 120_000 })
+  const { clock, runs } = setup(on, { '2.json': file(2, { name: 'This one', hostSessionId: 'local_2' }) }, {}, '', {}, {
+    history: {
+      's-1': gone(1, { name: 'Desktop one', hostSessionId: 'local_1', updatedAt: NOW - 240_000 }),
+      's-3': gone(3, { name: 'Terminal one', updatedAt: NOW - 240_000 }),
+    },
+  })
+  await $.session.start({ source: 'startup', cwd: 'C:/work/p2' } as never)
+  await $.command.run({ command: 'sessions', args: '' } as never)
+  await clock.advance(0)
+
+  const ui = await $.ui.mount({ plugin: 'sessions', surface: 'desktop', ...PANE })
+  expect(await ui.findAll({ type: 'Text', text: /^\s*closed$/ })).toHaveLength(1)
+  expect(await ui.findAll({ type: 'Text', text: /^\s*ended$/ })).toHaveLength(1)
+  expect(await ui.findAll({ type: 'Text', text: /^· 1 closed$/ })).toHaveLength(1)
+  const keys = async () => (await ui.findAll({ type: 'Button' })).map(b => (b as { key: string }).key)
+  expect((await keys()).filter(key => key.startsWith('switch:'))).toEqual(['switch:s-1'])
+  await ui.press({ key: 'switch:s-1' })
+  expect(runs).toEqual([['open', 'claude://claude.ai/epitaxy/local_1']])
+
+  await ui.press({ key: 'ended' })
+  const names = (await ui.findAll({ type: 'Text', text: /^(Desktop|Terminal|This) one$/ })).map(n => (n as { text: string }).text)
+  expect(names).toEqual(['This one'])
+  await ui.unmount()
+})
+
 test('the pane refreshes on a timer while it is open', async ($, on) => {
   const files: Record<string, string> = { '1.json': file(1, {}) }
   const { clock, panes, lists } = setup(on, files)
