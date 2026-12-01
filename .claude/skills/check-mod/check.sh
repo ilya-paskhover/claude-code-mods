@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the automated checks on every mod a branch changes, and on the base
 # commit for any check that fails, so a failure the branch did not cause is
-# labelled as such.
+# labelled as such. Also checks that each changed mod's version was bumped.
 #
 # Usage: check.sh [base-ref] [types-file]
 #   base-ref    what the branch is compared with (default origin/main)
@@ -65,6 +65,55 @@ problems() { # <out file>
   grep -E 'error TS|^\(fail\)' "$1" | sed -E 's#^.*plugins/[^/]+/##; s#\([0-9]+,[0-9]+\)##; s# \[[0-9.]+ms\]##' | sort -u
 }
 
+version_of() { # <plugin.json text on stdin>; prints its top-level version, or nothing
+  node -e 'let s = ""; process.stdin.on("data", d => (s += d)).on("end", () => {
+    try { const v = JSON.parse(s).version; if (typeof v === "string") process.stdout.write(v) } catch {}
+  })'
+}
+
+is_newer() { # <a> <b>: whether version a sorts after version b
+  [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]
+}
+
+# `claude plugin update` and the release workflow both act only on a new
+# version, so a change installs see needs a bump. Tests, a README and the
+# dev-only tsconfig.json don't. The bump must also pass the base ref's tip:
+# main may have bumped since the branch forked, and merging the same version
+# again ships nothing new. Prints the line; returns 1 when the bump is missing.
+version_check() { # <mod>
+  local mod=$1 json="plugins/$mod/.claude-plugin/plugin.json" shipped old tip new
+  if ! git cat-file -e "$base:$json" 2>/dev/null; then
+    echo "$mod version skipped (new mod)"
+    return 0
+  fi
+  shipped=$( { git diff --name-only "$base"; git ls-files --others --exclude-standard; } |
+    grep -F "plugins/$mod/" | grep -vE '\.test\.tsx?$|^plugins/[^/]+/(README\.md|tsconfig\.json)$')
+  if [ -z "$shipped" ]; then
+    echo "$mod version skipped (only tests, README or tsconfig.json changed)"
+    return 0
+  fi
+  old=$(git show "$base:$json" | version_of)
+  tip=$(git show "$base_ref:$json" 2>/dev/null | version_of)
+  new=$(version_of <"$root/$json")
+  if [ -z "$new" ]; then
+    echo "$mod version fail (no version in plugin.json)"
+    return 1
+  fi
+  if [ "$new" = "$old" ]; then
+    echo "$mod version fail (still $old: bump it in .claude-plugin/plugin.json, or installs won't update)"
+    return 1
+  fi
+  if ! is_newer "$new" "$old"; then
+    echo "$mod version fail ($old to $new goes down)"
+    return 1
+  fi
+  if [ -n "$tip" ] && ! is_newer "$new" "$tip"; then
+    echo "$mod version fail ($base_ref is at $tip since this branch forked: bump past it)"
+    return 1
+  fi
+  echo "$mod version pass ($old to $new)"
+}
+
 new_failures=0
 failed=()
 for mod in $mods; do
@@ -73,6 +122,7 @@ for mod in $mods; do
     echo "$mod - removed (skipped)"
     continue
   fi
+  version_check "$mod" || new_failures=$((new_failures + 1))
   for check in validate test tsc; do
     out="$work/$mod-$check.txt"
     run "$check" "$dir" "$out"
