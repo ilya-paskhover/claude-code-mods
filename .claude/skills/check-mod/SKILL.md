@@ -80,7 +80,7 @@ For each changed mod it runs `validate`, `test` and `tsc`, and prints `<mod> <ch
 - `also fails on base: pre-existing`: the same problems are on main. Report it, but it doesn't block the change.
 - `new on this branch` or `fails on base too, with different problems`: the branch caused it. Read the output printed under the summary, find the cause in the diff, and report it with the file and line.
 
-It also prints `<mod> version pass|fail|skipped`. `fail` means the mod changed but its `version` in `.claude-plugin/plugin.json` is the same as on the base: `claude plugin update` and the release workflow both skip a change that keeps the version, so report it as a fix the branch needs. It is skipped for a new mod, and when only the mod's tests or README changed.
+It also prints `<mod> version pass|fail|skipped`. `fail` means the mod changed but its `version` in `.claude-plugin/plugin.json` is not higher than both the merge-base's and the base ref's current one: `claude plugin update` and the release workflow both skip a change that ships no new version, so report it as a fix the branch needs. It is skipped for a new mod, and when only the mod's tests, README or `tsconfig.json` changed.
 
 The script exits 1 only for failures the branch caused. A `validate` warning about a missing icon is known and not a failure.
 
