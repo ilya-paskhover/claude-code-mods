@@ -20,7 +20,8 @@ export type SessionRow = {
   parent?: string | null
   // The model this session runs on, from the desktop app's file or its transcript.
   model?: string
-  // When this session's file was found gone: it is history now, status 'ended'.
+  // When this session's file was found gone: it is history now, status 'ended',
+  // or 'closed' for one the desktop app started and can reopen.
   endedAt?: number
 }
 

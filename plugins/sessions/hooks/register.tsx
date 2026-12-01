@@ -6,6 +6,7 @@ import {
   ago,
   cloudSessionId,
   foldRows,
+  isGone,
   HISTORY_MS,
   legend,
   look,
@@ -360,9 +361,9 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Link, Text } = $.ui.resolve(e)
     const all = await read($, rows)
-    const ended = all.filter(row => row.status === 'ended').length
+    const ended = all.filter(isGone).length
     const isShowingEnded = await read($, showEnded)
-    const list = isShowingEnded ? all : all.filter(row => row.status !== 'ended')
+    const list = isShowingEnded ? all : all.filter(row => !isGone(row))
     const foldedIds = await read($, folded)
     const current = await read($, sessionId)
     const at = await read($, now)
@@ -388,9 +389,10 @@ export const register: Register = on => {
         </Box>
         {problem !== '' ? <Text color="error">{problem}</Text> : null}
         {problem === '' && all.length === 0 ? <Text dimColor>No {kind} sessions found.</Text> : null}
-        {ended > 0 && isShowingEnded ? <Text dimColor>Ended sessions stay listed for {days} days.</Text> : null}
+        {ended > 0 && isShowingEnded ? <Text dimColor>Ended and closed sessions stay listed for {days} days.</Text> : null}
         {foldRows(nestRows(list), foldedIds).map(({ row, depth, under, isFolded }) => {
           const { dot, label, color, isDim } = look(row, at)
+          // A closed session keeps Switch: the desktop app reopens it.
           const link = row.id === current ? undefined : switchLink(row)
           return (
             <Box key={row.id} flexDirection="column" paddingLeft={depth * 2}>
