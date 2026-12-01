@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the automated checks on every mod a branch changes, and on the base
 # commit for any check that fails, so a failure the branch did not cause is
-# labelled as such.
+# labelled as such. Also checks that each changed mod's version was bumped.
 #
 # Usage: check.sh [base-ref] [types-file]
 #   base-ref    what the branch is compared with (default origin/main)
@@ -65,6 +65,38 @@ problems() { # <out file>
   grep -E 'error TS|^\(fail\)' "$1" | sed -E 's#^.*plugins/[^/]+/##; s#\([0-9]+,[0-9]+\)##; s# \[[0-9.]+ms\]##' | sort -u
 }
 
+version_of() { # <plugin.json text on stdin>
+  sed -n 's/.*"version" *: *"\([^"]*\)".*/\1/p' | head -n 1
+}
+
+# `claude plugin update` and the release workflow both act only on a new
+# version, so a change installs see needs a bump. Tests and the README don't.
+# Prints the line; returns 1 when the bump is missing.
+version_check() { # <mod>
+  local mod=$1 shipped old new
+  if ! git cat-file -e "$base:plugins/$mod/.claude-plugin/plugin.json" 2>/dev/null; then
+    echo "$mod version skipped (new mod)"
+    return 0
+  fi
+  shipped=$( { git diff --name-only "$base"; git ls-files --others --exclude-standard; } |
+    grep "^plugins/$mod/" | grep -vE '\.test\.tsx?$|^plugins/[^/]+/README\.md$')
+  if [ -z "$shipped" ]; then
+    echo "$mod version skipped (only tests or README changed)"
+    return 0
+  fi
+  old=$(git show "$base:plugins/$mod/.claude-plugin/plugin.json" | version_of)
+  new=$(version_of <"$root/plugins/$mod/.claude-plugin/plugin.json")
+  if [ -z "$new" ]; then
+    echo "$mod version fail (no version in plugin.json)"
+    return 1
+  fi
+  if [ "$new" = "$old" ]; then
+    echo "$mod version fail (still $old: bump it in .claude-plugin/plugin.json, or installs won't update)"
+    return 1
+  fi
+  echo "$mod version pass ($old to $new)"
+}
+
 new_failures=0
 failed=()
 for mod in $mods; do
@@ -73,6 +105,7 @@ for mod in $mods; do
     echo "$mod - removed (skipped)"
     continue
   fi
+  version_check "$mod" || new_failures=$((new_failures + 1))
   for check in validate test tsc; do
     out="$work/$mod-$check.txt"
     run "$check" "$dir" "$out"
