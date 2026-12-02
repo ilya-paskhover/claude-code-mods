@@ -4,6 +4,7 @@ import type { On } from 'claude-code'
 import {
   ago,
   cloudSessionId,
+  dropEnded,
   foldRows,
   HISTORY_MS,
   legend,
@@ -756,6 +757,40 @@ test('an ended session stays listed after a restart, and the pane folds and hide
     await ui.press({ key: 'ended' })
     await ui.unmount()
   }
+})
+
+test('Clear ended forgets ended sessions for good, keeps closed and live ones', async ($, on) => {
+  const gone = (pid: number, name: string, status: string, extra: Record<string, unknown> = {}) => ({
+    ...parseSession(file(pid, { name, updatedAt: NOW - 3_600_000, ...extra }))!,
+    pid: undefined,
+    status,
+    seenAt: NOW - 3_600_000,
+  })
+  const store: Record<string, unknown> = {
+    history: { 's-1': gone(1, 'Old', 'ended'), 's-3': gone(3, 'App', 'closed', { hostSessionId: 'local_3' }) },
+  }
+  const { clock } = setup(on, { '2.json': file(2, { name: 'Here' }) }, {}, '', {}, store)
+  await $.session.start({ source: 'startup', cwd: 'C:/work/p2' } as never)
+  await $.command.run({ command: 'sessions', args: '' } as never)
+  await clock.advance(0)
+  const ui = await $.ui.mount({ plugin: 'sessions', surface: 'terminal', ...PANE })
+  const names = async () => (await ui.findAll({ type: 'Text', text: /^(Old|App|Here)$/ })).map(n => (n as { text: string }).text)
+  expect((await names()).sort()).toEqual(['App', 'Here', 'Old'])
+
+  await ui.press({ key: 'clear' })
+  expect(await names()).toEqual(['Here', 'App'])
+  expect(await ui.findAll({ key: 'clear' })).toHaveLength(0)
+  // The next refresh merges with the store: Old stays gone, so the store forgot it.
+  await clock.advance(5_000)
+  expect(await names()).toEqual(['Here', 'App'])
+  await ui.unmount()
+})
+
+test('dropEnded keeps all but ended rows', () => {
+  expect(dropEnded({ a: { status: 'ended' }, b: { status: 'closed' }, c: { status: 'idle' } })).toEqual({
+    b: { status: 'closed' },
+    c: { status: 'idle' },
+  })
 })
 
 test('a stray unreadable file does not keep a gone session running', async ($, on) => {
