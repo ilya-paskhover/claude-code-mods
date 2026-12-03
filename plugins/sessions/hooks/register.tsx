@@ -5,6 +5,7 @@ import type { SessionRow } from '../types'
 import {
   ago,
   cloudSessionId,
+  dropEnded,
   foldRows,
   isGone,
   HISTORY_MS,
@@ -264,6 +265,16 @@ async function refresh($: EngineInterface, full = true) {
   await update($, now, () => at)
 }
 
+// Forgets ended sessions for every session on this machine, since they share
+// the store. An ended session is never listed again, so none comes back, unless
+// another session's refresh, mid-merge, writes back the history it read before
+// (the race withHistory names); pressing again clears it.
+async function clearEnded($: EngineInterface) {
+  const kept = readHistory(await $.store.get(HISTORY_KEY).catch(() => undefined))
+  await $.store.set(HISTORY_KEY, dropEnded(kept)).catch((err: unknown) => $.ui.log(`sessions: history not saved: ${String(err)}`, { to: 'debug' }))
+  await update($, rows, list => list.filter(row => row.status !== 'ended'))
+}
+
 // Hands the link to the OS, which passes it to the desktop app.
 async function openLink($: EngineInterface, url: string) {
   const argv =
@@ -362,6 +373,7 @@ export const register: Register = on => {
     const { Box, Button, Link, Text } = $.ui.resolve(e)
     const all = await read($, rows)
     const ended = all.filter(isGone).length
+    const endedOnly = all.filter(row => row.status === 'ended').length
     const isShowingEnded = await read($, showEnded)
     const list = isShowingEnded ? all : all.filter(row => !isGone(row))
     const foldedIds = await read($, folded)
@@ -386,10 +398,11 @@ export const register: Register = on => {
               onPress={() => update($, showEnded, isShown => !isShown)}
             />
           ) : null}
+          {endedOnly > 0 && isShowingEnded ? <Button key="clear" label="Clear ended" onPress={() => clearEnded($)} /> : null}
         </Box>
         {problem !== '' ? <Text color="error">{problem}</Text> : null}
         {problem === '' && all.length === 0 ? <Text dimColor>No {kind} sessions found.</Text> : null}
-        {ended > 0 && isShowingEnded ? <Text dimColor>Ended and closed sessions stay listed for {days} days.</Text> : null}
+        {ended > 0 && isShowingEnded ? <Text dimColor>Ended and closed sessions stay listed for {days} days, or until Clear ended.</Text> : null}
         {foldRows(nestRows(list), foldedIds).map(({ row, depth, under, isFolded }) => {
           const { dot, label, color, isDim } = look(row, at)
           // A closed session keeps Switch: the desktop app reopens it.

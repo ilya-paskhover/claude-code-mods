@@ -252,6 +252,11 @@ export const mergeHistory = (kept: History, found: readonly SessionRow[], at: nu
   return { history, rows }
 }
 
+// The history without its ended sessions: what Clear ended keeps. Closed ones
+// stay, since the desktop app can still reopen them.
+export const dropEnded = <T extends Pick<SessionRow, 'status'>>(history: Readonly<Record<string, T>>) =>
+  Object.fromEntries(Object.entries(history).filter(([, row]) => row.status !== 'ended'))
+
 // nestRows' order with each row's count of sessions under it, leaving out the
 // rows under a folded one. folded holds what the person chose; a row they
 // haven't toggled starts folded when it and every session under it has ended,
