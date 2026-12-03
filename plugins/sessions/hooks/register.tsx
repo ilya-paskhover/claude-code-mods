@@ -266,7 +266,9 @@ async function refresh($: EngineInterface, full = true) {
 }
 
 // Forgets ended sessions for every session on this machine, since they share
-// the store. An ended session is never listed again, so none comes back.
+// the store. An ended session is never listed again, so none comes back, unless
+// another session's refresh, mid-merge, writes back the history it read before
+// (the race withHistory names); pressing again clears it.
 async function clearEnded($: EngineInterface) {
   const kept = readHistory(await $.store.get(HISTORY_KEY).catch(() => undefined))
   await $.store.set(HISTORY_KEY, dropEnded(kept)).catch((err: unknown) => $.ui.log(`sessions: history not saved: ${String(err)}`, { to: 'debug' }))
