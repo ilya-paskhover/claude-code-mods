@@ -15,6 +15,8 @@ This skill:
    - **Cloud session** (`CLAUDE_CODE_REMOTE` is `true`): mod panes don't show in live cloud sessions (issue #14), and the desktop app and the user's real sessions aren't in the container. So it checks what it can at the data level with real sessions here, then writes a prompt for the user's own computer for the rest.
    - **The user's computer** (any other value, or unset): it runs the live check itself, with the user watching the pane.
 
+The live check runs in the desktop app by default, loading the branch's copy through `CLAUDE_CODE_PLUGIN_DIRS`. The terminal (`claude --plugin-dir`) is only for steps about what the terminal itself draws, or for a computer without the desktop app (Linux).
+
 Never report a mod as working from the automated checks, review and data-level check alone. In a cloud session, say that the pane itself is still to check.
 
 ## 1. Pick what to check
@@ -101,7 +103,7 @@ Find out where this session runs: `echo "$CLAUDE_CODE_REMOTE"`. `true` is a clou
 
 In both, plan the live steps from the diff first: numbered, each with what to do and what the user should see if it works. Include:
 - A restart, or a second session, where the change keeps state across sessions.
-- The desktop app, if the change touches what it draws or opens.
+- Every step runs in the desktop app, the default surface. Add a terminal step only when the change touches what the terminal draws (a `terminal` branch in a render hook, an auto-open on `session.start` with `surface === 'terminal'`, the status line).
 - A step that tries each confirmed or plausible review finding live, where one can be seen in the pane.
 
 ### 7a. Cloud session: the data-level live check
@@ -135,7 +137,7 @@ The rest must stand alone: the session that reads it has none of this conversati
 
 1. **What to check out**: the repository (`ilya-paskhover/claude-code-mods`), the branch, the commit checked here, and the PR number if there is one. Fetch and switch to the branch. If there are uncommitted changes, stop and ask.
 2. **The automated checks again on their machine**: `claude plugin test` and `claude plugin validate` for each changed mod, with the pass count you saw.
-3. **The live check**: how to load the branch's copy without touching the installed one. Either `claude --plugin-dir <clone>/plugins/<mod>`, or the `CLAUDE_CODE_PLUGIN_DIRS` route in the README's development section; both need the marketplace copy of that mod disabled or uninstalled first so it doesn't load twice, and re-enabled at the end. Then the planned steps, one at a time, waiting for the user after each. For a step 7a already checked at the data level, say what the data showed and keep only what the user should see in the pane, so it's a quick look rather than the whole scenario again.
+3. **The live check, in the desktop app**: how to load the branch's copy without touching the installed one. Disable or uninstall the marketplace copy of that mod first so it doesn't load twice (ask the user), then the `CLAUDE_CODE_PLUGIN_DIRS` route in the README's development section: add `<clone>/plugins/<mod>` to the `env` block of `~/.claude/settings.json` (ask first, since it changes their settings) and have the user open a new session in the desktop app. At the end, remove that line and re-enable the installed copy. Only for terminal steps, or on a computer without the desktop app, give the terminal command instead: `claude --plugin-dir <clone>/plugins/<mod>`. Then the planned steps, one at a time, waiting for the user after each. For a step 7a already checked at the data level, say what the data showed and keep only what the user should see in the pane, so it's a quick look rather than the whole scenario again.
 4. **The report**: one table, with every check and step as pass, fail or skipped.
 5. **No commits, pushes or PR comments** unless the user asks.
 
@@ -153,7 +155,8 @@ You can do everything around the pane, but you can't see it or press its buttons
 
 1. **The branch's copy.** Use the worktree from step 1, or the current checkout when checking the checked-out branch. The mod to load is `<that folder>/plugins/<mod>`.
 2. **The installed copy.** Run `claude plugin list`. If `<mod>@claude-code-mods` is installed and enabled, both copies would load. Ask the user before `claude plugin disable <mod>@claude-code-mods`, since it changes their settings, and note that you must re-enable it at the end.
-3. **The test session.** You can't open a terminal for the user. Give them the exact command to run in a new terminal, `claude --plugin-dir <that folder>/plugins/<mod>`, and wait until they say it's open. For desktop-app steps, use the `CLAUDE_CODE_PLUGIN_DIRS` route in the README's development section. That changes `~/.claude/settings.json`, so ask first, and undo it at the end.
+3. **The test session, in the desktop app.** Use the `CLAUDE_CODE_PLUGIN_DIRS` route in the README's development section: add `<that folder>/plugins/<mod>` to the `env` block of `~/.claude/settings.json`. That changes their settings, so ask first, and undo it at the end. Then ask the user to open a new session in the desktop app, and wait until they say it's open. A session already open in the app keeps its old plugin list until it is restarted.
+4. **A terminal session, only when needed.** For a step about what the terminal draws, or when the computer has no desktop app (Linux), give them the exact command to run in a new terminal, `claude --plugin-dir <that folder>/plugins/<mod>`, and wait until they say it's open. With `CLAUDE_CODE_PLUGIN_DIRS` already set, plain `claude` loads the branch's copy too; don't add `--plugin-dir` on top, or the mod loads twice.
 
 **Each step, one at a time**
 
@@ -161,12 +164,12 @@ You can do everything around the pane, but you can't see it or press its buttons
    - Start a `claude -p` child with Bash `run_in_background`.
    - Create or delete a file the step needs. Ask first for anything outside the worktree, such as files under `~/.claude`.
    - Quit a process you started.
-2. **Leave to the user** what only they can do: type in the test session, press a button in the pane, restart their session, open the desktop app.
+2. **Leave to the user** what only they can do: type in the test session, press a button in the pane, restart their session or the desktop app.
 3. **Read the state the pane draws from** where it exists, without printing anything that isn't the mod's. For example, the session files in `~/.claude/sessions/`, or the mod's own store entry. That tells "the data is wrong" apart from "the drawing is wrong". The helpers in `live.sh` work here too (`live_field`, `live_store`, `live_bg`), but here the user's own sessions are in the same folders: never stop a session you didn't start, and ask before `live_begin` turns off their installed copy. `live_begin` also moves the mod's existing `--plugin-dir` stores aside (it prints where) and `live_end` puts them back, so run it only when the user's own sessions don't have that mod loaded inline, or their store writes during the run are lost.
 4. **Ask what the pane shows** with AskUserQuestion. Put the expected result in the question, with the options Pass, Fail and Skip. Ask for a note on Fail.
 5. **On a fail**, find the cause in the code before going on, and report it with the file and line. Don't change the code unless the user asks.
 
-If the session has a computer-use or browser tool and the step needs the desktop app, you may use it, following that tool's own skill. Otherwise the user does those steps.
+If the session has a computer-use tool, you may use it to look at the desktop app's pane, following that tool's own skill. Otherwise the user does those steps.
 
 **Clean up, even when a step fails or the user stops early**
 
