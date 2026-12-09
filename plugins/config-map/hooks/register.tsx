@@ -23,14 +23,13 @@ const MAX_IMPORT_DEPTH = 5
 // (Personal instructions) and ~/.claude/settings.json.
 const APP_SETTINGS = 'claude://claude.ai/settings/claude-code'
 
-// A pane's Link takes only https:, so the OS opens the app's own scheme.
+// A pane's Link takes only https:, so the OS hands the app's own scheme to
+// the desktop app, as the sessions mod opens its links.
 const openAppSettings = async ($: EngineInterface): Promise<void> => {
   const argv =
-    (await $.env.get('OS')) === 'Windows_NT'
-      ? ['rundll32', 'url.dll,FileProtocolHandler', APP_SETTINGS]
-      : [(await $.process.run(['uname'])).stdout.trim() === 'Darwin' ? 'open' : 'xdg-open', APP_SETTINGS]
-  const { exitCode, stderr } = await $.process.run(argv)
-  if (exitCode !== 0) $.ui.toast(`Could not open the app's settings: ${stderr.trim() || `exit ${exitCode}`}`)
+    (await $.env.get('OS')) === 'Windows_NT' ? ['cmd', '/c', 'start', '', APP_SETTINGS] : ['open', APP_SETTINGS]
+  const ran = await $.process.run(argv).catch(() => undefined)
+  if (ran === undefined || ran.exitCode !== 0) $.ui.toast("Couldn't open the desktop app's settings.")
 }
 
 // scan-2: blocks carry their text and settings rows their masked value; a

@@ -155,9 +155,16 @@ test('/config-map scans a Windows home and draws the pane', async ($, on) => {
   on('command.register', () => ({ value: { command: 'config-map' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   const opened: unknown[] = []
+  let canStart = true
   on('process.run', (_, e) => {
     opened.push((e as { argv?: unknown }).argv)
+    if (!canStart) throw new Error('ENOENT')
     return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => {
+    toasts.push((e as { text: string }).text)
+    return { value: undefined } as never
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
 
@@ -178,7 +185,12 @@ test('/config-map scans a Windows home and draws the pane', async ($, on) => {
   // Only the user's CLAUDE.md gets the app's editor button, which opens the app's scheme.
   expect(await ui.findAll({ type: 'Button', text: 'Edit in app' })).toHaveLength(1)
   await ui.press({ key: 'edit-instructions' })
-  expect(opened).toEqual([['rundll32', 'url.dll,FileProtocolHandler', 'claude://claude.ai/settings/claude-code']])
+  expect(opened).toEqual([['cmd', '/c', 'start', '', 'claude://claude.ai/settings/claude-code']])
+  expect(toasts).toHaveLength(0)
+  // An opener that cannot start is told, not swallowed.
+  canStart = false
+  await ui.press({ key: 'edit-instructions' })
+  expect(toasts).toEqual(["Couldn't open the desktop app's settings."])
 
   // A block row folds and unfolds to show the block's own lines.
   const opusRow = 'b:C:/Users/dev/.claude/CLAUDE.md:4'
