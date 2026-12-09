@@ -154,6 +154,11 @@ test('/config-map scans a Windows home and draws the pane', async ($, on) => {
   )
   on('command.register', () => ({ value: { command: 'config-map' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
+  const opened: unknown[] = []
+  on('process.run', (_, e) => {
+    opened.push((e as { argv?: unknown }).argv)
+    return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
 
   await $.session.start({ cwd: 'C:\\work\\app', surface: 'desktop', isInteractive: true })
@@ -170,6 +175,10 @@ test('/config-map scans a Windows home and draws the pane', async ($, on) => {
   expect(files).toMatch(/^3 files load every session, 1 on demand\./)
   expect(files.includes('token')).toBe(false)
   expect(await ui.findAll({ key: 'tab-extras' })).toHaveLength(0)
+  // Only the user's CLAUDE.md gets the app's editor button, which opens the app's scheme.
+  expect(await ui.findAll({ type: 'Button', text: 'Edit in app' })).toHaveLength(1)
+  await ui.press({ key: 'edit-instructions' })
+  expect(opened).toEqual([['rundll32', 'url.dll,FileProtocolHandler', 'claude://claude.ai/settings/claude-code']])
 
   // A block row folds and unfolds to show the block's own lines.
   const opusRow = 'b:C:/Users/dev/.claude/CLAUDE.md:4'
@@ -184,6 +193,7 @@ test('/config-map scans a Windows home and draws the pane', async ($, on) => {
   const table = String(((await ui.find({ type: 'Markdown' })) as { props: { text?: unknown } } | undefined)?.props.text)
   expect(table).toMatch(/\| user \| `~\/\.claude\/settings\.json` \| 2 \|/)
   expect(table).toMatch(/\| project \| .* \| empty or absent \|/)
+  expect(await ui.find({ key: 'edit-settings' })).toBeDefined()
   expect((await ui.find({ key: 's:user:env' }))?.text).toMatch(/TOKEN/)
   await ui.press({ key: 's:user:env' })
   const env = String((await ui.find({ type: 'Code' }))?.props.source)
@@ -191,6 +201,11 @@ test('/config-map scans a Windows home and draws the pane', async ($, on) => {
   expect(env.includes('secret-value')).toBe(false)
   expect(JSON.stringify(await ui.drawn()).includes('secret-value')).toBe(false)
   await ui.unmount()
+
+  // The terminal has no such editor: no button.
+  const term = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await term.findAll({ type: 'Button', text: 'Edit in app' })).toHaveLength(0)
+  await term.unmount()
 })
 
 test('fences close only on the same character, at least as long', () => {
