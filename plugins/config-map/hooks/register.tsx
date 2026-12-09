@@ -19,6 +19,18 @@ const TITLE = 'Config map'
 const ALL = '__all'
 const UNTAGGED = '__untagged'
 const MAX_IMPORT_DEPTH = 5
+// The desktop app's Code settings page, which edits ~/.claude/CLAUDE.md
+// (Personal instructions) and ~/.claude/settings.json.
+const APP_SETTINGS = 'claude://claude.ai/settings/claude-code'
+
+// A pane's Link takes only https:, so the OS hands the app's own scheme to
+// the desktop app, as the sessions mod opens its links.
+const openAppSettings = async ($: EngineInterface): Promise<void> => {
+  const argv =
+    (await $.env.get('OS')) === 'Windows_NT' ? ['cmd', '/c', 'start', '', APP_SETTINGS] : ['open', APP_SETTINGS]
+  const ran = await $.process.run(argv).catch(() => undefined)
+  if (ran === undefined || ran.exitCode !== 0) $.ui.toast("Couldn't open the desktop app's settings.")
+}
 
 // scan-2: blocks carry their text and settings rows their masked value; a
 // scan stored by 0.1.x reads as null and is taken again.
@@ -283,6 +295,15 @@ export const register: Register = on => {
         {open.size > 0 ? <Button key="fold" label="Fold all" onPress={() => update($, openAtom, () => [])} /> : null}
       </Box>
     )
+    // Only the desktop app has these editors, and only for the user's own files.
+    const fileTitle = (text: string, key: string | null) => (
+      <Box flexDirection="row" gap={2}>
+        <Text bold>{text}</Text>
+        {key !== null && e.surface === 'desktop' ? (
+          <Button key={key} label="Edit in app" onPress={() => openAppSettings($)} />
+        ) : null}
+      </Box>
+    )
     const errors = s.errors.length > 0 ? <Text dimColor>{s.errors.join('\n')}</Text> : null
 
     if (tab === 'settings') {
@@ -298,7 +319,7 @@ export const register: Register = on => {
             .filter(f => f.keys.length > 0)
             .map(f => (
               <Box flexDirection="column">
-                <Text bold>{`${f.source} · ${shortPath(f.path, s.home)}`}</Text>
+                {fileTitle(`${f.source} · ${shortPath(f.path, s.home)}`, f.source === 'user' ? 'edit-settings' : null)}
                 {f.keys.map(k => row(`s:${f.source}:${k.key}`, k.key, k.summary, k.json, 'json'))}
               </Box>
             ))}
@@ -332,7 +353,7 @@ export const register: Register = on => {
           if (mine.length === 0) return null
           return (
             <Box flexDirection="column">
-              <Text bold>{shortPath(f.path, s.home)}</Text>
+              {fileTitle(shortPath(f.path, s.home), f.scope === 'User' ? 'edit-instructions' : null)}
               {mine.map(b => {
                 const model = b.models.length > 0 ? b.models.join(', ') : 'any model'
                 const warn = isForOtherModel(b, now) ? ' ⚠' : ''

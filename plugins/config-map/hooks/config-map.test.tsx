@@ -154,6 +154,18 @@ test('/config-map scans a Windows home and draws the pane', async ($, on) => {
   )
   on('command.register', () => ({ value: { command: 'config-map' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
+  const opened: unknown[] = []
+  let canStart = true
+  on('process.run', (_, e) => {
+    opened.push((e as { argv?: unknown }).argv)
+    if (!canStart) throw new Error('ENOENT')
+    return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => {
+    toasts.push((e as { text: string }).text)
+    return { value: undefined } as never
+  })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
 
   await $.session.start({ cwd: 'C:\\work\\app', surface: 'desktop', isInteractive: true })
@@ -170,6 +182,15 @@ test('/config-map scans a Windows home and draws the pane', async ($, on) => {
   expect(files).toMatch(/^3 files load every session, 1 on demand\./)
   expect(files.includes('token')).toBe(false)
   expect(await ui.findAll({ key: 'tab-extras' })).toHaveLength(0)
+  // Only the user's CLAUDE.md gets the app's editor button, which opens the app's scheme.
+  expect(await ui.findAll({ type: 'Button', text: 'Edit in app' })).toHaveLength(1)
+  await ui.press({ key: 'edit-instructions' })
+  expect(opened).toEqual([['cmd', '/c', 'start', '', 'claude://claude.ai/settings/claude-code']])
+  expect(toasts).toHaveLength(0)
+  // An opener that cannot start is told, not swallowed.
+  canStart = false
+  await ui.press({ key: 'edit-instructions' })
+  expect(toasts).toEqual(["Couldn't open the desktop app's settings."])
 
   // A block row folds and unfolds to show the block's own lines.
   const opusRow = 'b:C:/Users/dev/.claude/CLAUDE.md:4'
@@ -184,6 +205,7 @@ test('/config-map scans a Windows home and draws the pane', async ($, on) => {
   const table = String(((await ui.find({ type: 'Markdown' })) as { props: { text?: unknown } } | undefined)?.props.text)
   expect(table).toMatch(/\| user \| `~\/\.claude\/settings\.json` \| 2 \|/)
   expect(table).toMatch(/\| project \| .* \| empty or absent \|/)
+  expect(await ui.find({ key: 'edit-settings' })).toBeDefined()
   expect((await ui.find({ key: 's:user:env' }))?.text).toMatch(/TOKEN/)
   await ui.press({ key: 's:user:env' })
   const env = String((await ui.find({ type: 'Code' }))?.props.source)
@@ -191,6 +213,11 @@ test('/config-map scans a Windows home and draws the pane', async ($, on) => {
   expect(env.includes('secret-value')).toBe(false)
   expect(JSON.stringify(await ui.drawn()).includes('secret-value')).toBe(false)
   await ui.unmount()
+
+  // The terminal has no such editor: no button.
+  const term = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await term.findAll({ type: 'Button', text: 'Edit in app' })).toHaveLength(0)
+  await term.unmount()
 })
 
 test('fences close only on the same character, at least as long', () => {
