@@ -14,13 +14,19 @@ const WINDOW_LABELS: Record<string, string> = { five_hour: '5h', seven_day: 'wee
 
 const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path
 
-// Windows paths compare case-insensitively and with either slash.
-const normalize = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+// Windows paths compare case-insensitively and with either slash. Elsewhere
+// case matters: /home/me/Proj and /home/me/proj are different folders.
+const isWindowsPath = (path: string) => /^[a-z]:/i.test(path) || path.includes('\\')
+const normalize = (path: string, ignoreCase: boolean) => {
+  const slashed = path.replace(/\\/g, '/').replace(/\/+$/, '')
+  return ignoreCase ? slashed.toLowerCase() : slashed
+}
 const isAbsolute = (path: string) => /^([a-z]:)?[\\/]/i.test(path)
 const isOutsideOf = (cwd: string, path: string) => {
   if (!isAbsolute(path) || cwd === '') return false
-  const root = normalize(cwd)
-  const target = normalize(path)
+  const ignoreCase = isWindowsPath(cwd)
+  const root = normalize(cwd, ignoreCase)
+  const target = normalize(path, ignoreCase)
   return target !== root && !target.startsWith(`${root}/`)
 }
 
@@ -163,7 +169,8 @@ export const register: Register = on => {
       const { file_path, notebook_path } = e as { file_path?: unknown; notebook_path?: unknown }
       const path = file_path ?? notebook_path
       if (EDITING.has(e.tool) && typeof path === 'string') {
-        files.set(normalize(path), { name: baseName(path), path, isOutside: isOutsideOf(cwd, path) })
+        const key = normalize(path, isWindowsPath(cwd))
+        files.set(key, { name: baseName(path), path, isOutside: isOutsideOf(cwd, path) })
       }
     }
     liveStatus($, e.tool, ok, countFails(failed))
