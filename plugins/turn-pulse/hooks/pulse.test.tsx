@@ -3,13 +3,13 @@ import type { On, SessionRateLimit } from 'claude-code'
 
 const SURFACES = ['terminal', 'desktop'] as const
 
-const setup = (on: On, env: Record<string, string> = {}) => {
+const setup = (on: On, env: Record<string, string> = {}, cwd = 'D:\\proj') => {
   mock.env(on, env)
   const clock = mock.clock(on, { now: 1_000 })
   const toasts: string[] = []
   const statuses: (string | undefined)[] = []
   const usage: { limits: SessionRateLimit[] } = { limits: [] }
-  on('session.cwd', () => ({ value: 'D:\\proj' }) as never)
+  on('session.cwd', () => ({ value: cwd }) as never)
   on('session.start', ($, e) => ({ cwd: (e as { cwd: string }).cwd }) as never)
   on('session.measure', () => ({ changed: [] }) as never)
   const commands: { name: string; argumentHint?: string }[] = []
@@ -377,6 +377,19 @@ test('a folder that only shares a name prefix is outside', async ($, on) => {
 
   expect(toasts).toHaveLength(1)
   expect(toasts[0]).toContain('proj-old')
+})
+
+test('on a case-sensitive system a folder that differs only in case is outside', async ($, on) => {
+  const { toasts } = setup(on, {}, '/home/me/proj')
+
+  await $.prompt.submit({ text: 'hi' } as never)
+  await $.tool.call({ tool: 'Write', file_path: '/home/me/proj/src/ok.ts', content: '' } as never)
+  await $.tool.call({ tool: 'Write', file_path: '/home/me/Proj/src/x.ts', content: '' } as never)
+  await $.turn.complete({ reason: 'answer' } as never)
+
+  expect(toasts).toHaveLength(1)
+  expect(toasts[0]).toContain('/home/me/Proj/src/x.ts')
+  expect(toasts[0]).not.toContain('ok.ts')
 })
 
 test('a turn that ends without a start, as after a reload, leaves no bogus time', async ($, on) => {

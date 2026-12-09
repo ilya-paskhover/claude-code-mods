@@ -9,7 +9,7 @@ Small mods for [Claude Code](https://claude.com/claude-code), built on its funct
 | [sessions](plugins/sessions) | `/sessions` opens a side pane listing the sessions running on this machine and whether each is working or idle. |
 | [config-map](plugins/config-map) | `/config-map` opens a side pane mapping your Claude Code config: every CLAUDE.md block by file, line range and model, and every settings key per file, each unfolding to its content. |
 
-> **Early access.** The mod API these use is marked EARLY ACCESS and may change between Claude Code releases. Built and tested on Claude Code 2.1.293, on Windows, in the desktop app's Code tab.
+> **Early access.** The mod API these use is marked EARLY ACCESS and may change between Claude Code releases. Built and tested on Claude Code 2.1.341, on Windows, in the desktop app's Code tab.
 
 ## Install
 
@@ -57,6 +57,10 @@ claude plugin update notes@claude-code-mods
 claude plugin update sessions@claude-code-mods
 ```
 
+```
+claude plugin update config-map@claude-code-mods
+```
+
 Restart running sessions to apply an update.
 
 ## turn-pulse
@@ -88,7 +92,7 @@ Limits:
 
 - Usage numbers are account-wide, so other sessions running at the same time count toward them.
 - Tracking starts when the mod loads, and the handling of a limit window resetting is heuristic.
-- Paths are compared case-insensitively. That is right on Windows but could misjudge an "outside" edit on a case-sensitive Linux file system.
+- Paths are compared case-insensitively only when the working folder is a Windows path. On macOS, whose default file system ignores case, an edit to a path that differs from the folder only in case shows as outside.
 
 ## notes
 
