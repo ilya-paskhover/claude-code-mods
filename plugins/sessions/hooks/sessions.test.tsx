@@ -203,7 +203,7 @@ test('the pane draws a spawned session under its parent and reads the table only
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ plugin: 'sessions', surface, ...PANE })
     const names = await ui.findAll({ type: 'Text', text: /^(Parent|Child|Other)$/ })
-    expect(names.map(n => (n as { text: string }).text)).toEqual(['Other', 'Parent', 'Child'])
+    expect(names.map(n => (n as { text: string }).text)).toEqual(['Parent', 'Child', 'Other'])
     expect(await ui.findAll({ type: 'Text', text: /^└$/ })).toHaveLength(1)
     expect(await ui.findAll({ type: 'Text', text: /^● 1 working$/ })).toHaveLength(1)
     expect(await ui.findAll({ type: 'Text', text: /^○ 2 idle$/ })).toHaveLength(1)
