@@ -136,6 +136,33 @@ test('sort puts working sessions first, then the most recent, one row per sessio
   expect(sortRows([a, older, b, c]).map(r => r.id)).toEqual(['s-2', 's-3', 's-1'])
 })
 
+test('a parent sorts by its family: a working child or grandchild lifts it, and that branch leads its siblings', () => {
+  const row = (pid: number, ageMs: number, extra: { status?: string; parent?: number } = {}) => ({
+    ...parseSession(file(pid, { updatedAt: NOW - ageMs, status: extra.status ?? 'idle' }))!,
+    parent: extra.parent === undefined ? undefined : `s-${extra.parent}`,
+  })
+  const rows = [
+    row(1, 5_000), // idle, recent, alone
+    row(2, 29 * 60_000), // idle parent ...
+    row(3, 29 * 60_000, { parent: 2 }), // ... idle child ...
+    row(4, 60_000, { status: 'busy', parent: 3 }), // ... working grandchild
+    row(5, 9 * 3_600_000, { parent: 3 }), // an older idle sibling of 4
+    row(6, 3_000, { parent: 3 }), // a newer idle sibling of 4
+  ]
+  const order = (list: ReturnType<typeof row>[]) => nestRows(sortRows(list)).map(n => n.row.pid)
+  expect(order(rows)).toEqual([2, 3, 4, 6, 5, 1])
+  // With nothing working, a family is as recent as its newest session.
+  const idle = rows.map(r => (r.pid === 4 ? { ...r, status: 'idle' } : r))
+  expect(order(idle)).toEqual([2, 3, 6, 4, 5, 1])
+  // A gone parent with a live child sorts with the live ones, and a wholly
+  // gone family still goes last.
+  const gone = [row(7, 0, { status: 'ended' }), row(8, 10_000, { parent: 7 }), row(9, 0, { status: 'ended' }), row(1, 5_000)]
+  expect(order(gone)).toEqual([7, 8, 1, 9])
+  // A parent loop ends the walk; nesting draws its rows after the rest, the
+  // working one on top.
+  expect(order([row(10, 0, { parent: 11 }), row(11, 1_000, { status: 'busy', parent: 10 }), row(1, 0)])).toEqual([1, 11, 10])
+})
+
 test('ago and look', () => {
   expect([ago(10_000), ago(5 * 60_000), ago(3 * 3_600_000), ago(2 * 86_400_000)]).toEqual(['now', '5m', '3h', '2d'])
   const busy = parseSession(file(1, { status: 'busy' }))!
@@ -176,7 +203,7 @@ test('the pane draws a spawned session under its parent and reads the table only
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ plugin: 'sessions', surface, ...PANE })
     const names = await ui.findAll({ type: 'Text', text: /^(Parent|Child|Other)$/ })
-    expect(names.map(n => (n as { text: string }).text)).toEqual(['Other', 'Parent', 'Child'])
+    expect(names.map(n => (n as { text: string }).text)).toEqual(['Parent', 'Child', 'Other'])
     expect(await ui.findAll({ type: 'Text', text: /^└$/ })).toHaveLength(1)
     expect(await ui.findAll({ type: 'Text', text: /^● 1 working$/ })).toHaveLength(1)
     expect(await ui.findAll({ type: 'Text', text: /^○ 2 idle$/ })).toHaveLength(1)

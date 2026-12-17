@@ -99,19 +99,60 @@ export const switchLink = (row: SessionRow) =>
 export const isGone = (row: Pick<SessionRow, 'status'>) => row.status === 'ended' || row.status === 'closed'
 const goneStatus = (row: SessionRow) => (row.hostSessionId === undefined ? 'ended' : 'closed')
 
+// What a row and every session under it add up to, so a family sorts as one:
+// live when any of them is, working when any of them is, and as recent as its
+// newest. A parent link that loops back is followed once.
+const families = (rows: readonly SessionRow[]) => {
+  const byId = new Map(rows.map(row => [row.id, row]))
+  const children = new Map<string, SessionRow[]>()
+  for (const row of rows) {
+    if (typeof row.parent === 'string' && row.parent !== row.id && byId.has(row.parent)) {
+      children.set(row.parent, [...(children.get(row.parent) ?? []), row])
+    }
+  }
+  const family = new Map<string, { isGone: boolean; isBusy: boolean; updatedAt: number }>()
+  for (const top of rows) {
+    const sum = { isGone: true, isBusy: false, updatedAt: 0 }
+    const seen = new Set<string>()
+    const walk = (row: SessionRow) => {
+      if (seen.has(row.id)) return
+      seen.add(row.id)
+      sum.isGone &&= isGone(row)
+      sum.isBusy ||= row.status === 'busy'
+      sum.updatedAt = Math.max(sum.updatedAt, row.updatedAt)
+      for (const child of children.get(row.id) ?? []) walk(child)
+    }
+    walk(top)
+    family.set(top.id, sum)
+  }
+  return family
+}
+
 // Working sessions first, then the most recently active, gone ones last; one
-// row per session.
+// row per session. A row sorts by its whole family, itself and every session
+// under it, so a parent with a working child rises with it, and among
+// siblings the branch holding the working session comes first. Ties go by
+// the row's own status and time.
 export const sortRows = (rows: readonly SessionRow[]): SessionRow[] => {
   const newest = new Map<string, SessionRow>()
   for (const row of rows) {
     const seen = newest.get(row.id)
     if (seen === undefined || row.updatedAt > seen.updatedAt) newest.set(row.id, row)
   }
-  return [...newest.values()].sort((a, b) => {
-    const ended = Number(isGone(a)) - Number(isGone(b))
+  const unique = [...newest.values()]
+  const family = families(unique)
+  const key = (row: SessionRow) => family.get(row.id)!
+  return unique.sort((a, b) => {
+    const [fa, fb] = [key(a), key(b)]
+    const ended = Number(fa.isGone) - Number(fb.isGone)
     if (ended !== 0) return ended
-    const busy = Number(b.status === 'busy') - Number(a.status === 'busy')
-    return busy !== 0 ? busy : b.updatedAt - a.updatedAt
+    const busy = Number(fb.isBusy) - Number(fa.isBusy)
+    if (busy !== 0) return busy
+    if (fb.updatedAt !== fa.updatedAt) return fb.updatedAt - fa.updatedAt
+    const ownEnded = Number(isGone(a)) - Number(isGone(b))
+    if (ownEnded !== 0) return ownEnded
+    const ownBusy = Number(b.status === 'busy') - Number(a.status === 'busy')
+    return ownBusy !== 0 ? ownBusy : b.updatedAt - a.updatedAt
   })
 }
 
