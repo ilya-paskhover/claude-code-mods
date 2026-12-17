@@ -121,7 +121,7 @@ Limits:
 - A count per status, drawn with the same dot and color as its rows (● working, ○ idle, · ended), and a Refresh button.
 - One row per session: ● **working** (yellow) or ○ **idle** (green), the session's name, how long since its last activity, and "this session" on your own row.
 - A **Switch** button on each session the desktop app started opens that session in the app. Sessions started in a terminal have no button.
-- Working sessions sort first, then the most recently active, ended ones last.
+- Working sessions sort first, then the most recently active, ended ones last. A session sorts with everything under it, so a parent whose child is working rises with it.
 - **History**: a session that has exited stays listed, dimmed as · **ended**, for 3 days after it was last seen. One the desktop app started shows as · **closed** instead and keeps its **Switch** button: quitting the app stops every session it runs, and the app can reopen them. The history is kept in the mod's own store, shared by every session on this machine, so it survives restarts. **Hide ended** / **Show ended** toggles those rows.
 - **Folding**: a session with sessions under it has a **▾ N** button, N being how many sessions sit under it at any depth. Press it to fold them away (it then reads **▸ N**); press again to unfold. Folds last for the session.
 - A session spawned by another one, such as a `claude -p` run started from a Bash call or a session started from another in the desktop app, shows indented under its parent (local sessions only), even after the parent has ended.
