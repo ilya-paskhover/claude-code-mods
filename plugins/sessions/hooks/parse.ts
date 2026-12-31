@@ -191,6 +191,45 @@ export const transcriptModel = (text: string) => {
   return undefined
 }
 
+// When the person last wrote, from a stretch of transcript. A prompt counts by
+// its own fields, never its text: origin says who sent it, so a parent session's
+// message, a task notification or a schedule doesn't count, and textNotTyped
+// marks one that came from elsewhere under the person's name. A prompt sent
+// while Claude was working is stored as a queued_command attachment. Neither
+// format is mod API: read defensively.
+export const lastWritten = (text: string) => {
+  let newest: number | undefined
+  for (const line of text.split('\n')) {
+    if (!line.includes('"human"')) continue
+    let o: Record<string, unknown> | null
+    try {
+      o = JSON.parse(line) as Record<string, unknown> | null
+    } catch {
+      // A line cut by the read's edge, or still being written.
+      continue
+    }
+    if (typeof o !== 'object' || o === null || o.isSidechain === true) continue
+    const attachment = o.attachment as Record<string, unknown> | null | undefined
+    const isQueued = o.type === 'attachment' && attachment?.type === 'queued_command'
+    if (o.type !== 'user' && !isQueued) continue
+    const prompt = isQueued ? { ...o, ...attachment } : o
+    if ((prompt.origin as { kind?: unknown } | null | undefined)?.kind !== 'human') continue
+    if (prompt.isMeta === true || prompt.textNotTyped === true) continue
+    const at = num(Date.parse(str(o.timestamp) ?? ''))
+    if (at !== undefined && (newest === undefined || at > newest)) newest = at
+  }
+  return newest
+}
+
+// The recently used order: the session the person last wrote in first, whatever
+// any session is doing. Ones they never wrote in follow, latest activity first.
+export const recentRows = (rows: readonly SessionRow[]) =>
+  [...rows].sort((a, b) => {
+    if (a.usedAt !== undefined && b.usedAt !== undefined) return b.usedAt - a.usedAt
+    if (a.usedAt === undefined && b.usedAt === undefined) return b.updatedAt - a.updatedAt
+    return a.usedAt === undefined ? 1 : -1
+  })
+
 // One "pid ppid" per line, as the commands in register.tsx print the process table.
 export const parseProcessTable = (text: string) => {
   const table = new Map<number, number>()
@@ -250,7 +289,8 @@ export const readHistory = (raw: unknown): History => {
     const o = row as Partial<SessionRow & { seenAt: number }> | null
     if (typeof o !== 'object' || o === null || o.id !== id || typeof o.name !== 'string') continue
     if (typeof o.seenAt !== 'number' || typeof o.updatedAt !== 'number' || typeof o.status !== 'string') continue
-    const seen = { ...(o as SessionRow & { seenAt: number }), cwd: typeof o.cwd === 'string' ? o.cwd : '' }
+    const used = { usedAt: num(o.usedAt), usedTo: num(o.usedTo) }
+    const seen = { ...(o as SessionRow & { seenAt: number }), ...used, cwd: typeof o.cwd === 'string' ? o.cwd : '' }
     // An earlier version stored every gone session as ended.
     kept[id] = isGone(seen) ? { ...seen, status: goneStatus(seen) } : seen
   }
@@ -287,7 +327,8 @@ export const mergeHistory = (kept: History, found: readonly SessionRow[], at: nu
     // (a resumed session; ended rows keep no pid) goes by its own lookup.
     const isSameProcess = was?.pid !== undefined && was.pid === row.pid
     const parent = row.parent == null && isSameProcess ? (was.parent ?? row.parent) : row.parent
-    history[row.id] = { ...row, parent, model: row.model ?? was?.model, seenAt: at }
+    const used = { usedAt: row.usedAt ?? was?.usedAt, usedTo: row.usedTo ?? was?.usedTo }
+    history[row.id] = { ...row, ...used, parent, model: row.model ?? was?.model, seenAt: at }
   }
   const rows = Object.values(history).map(({ seenAt: _seenAt, ...row }) => row as SessionRow)
   return { history, rows }
@@ -325,6 +366,8 @@ export const ago = (ms: number) => {
   const hours = Math.floor(minutes / 60)
   return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`
 }
+
+export const agoText = (ms: number) => (ago(ms) === 'now' ? 'just now' : `${ago(ms)} ago`)
 
 export type Look = { dot: string; label: string; color?: string; isDim: boolean }
 

@@ -7,6 +7,7 @@ import {
   dropEnded,
   foldRows,
   HISTORY_MS,
+  lastWritten,
   legend,
   look,
   mergeHistory,
@@ -17,6 +18,7 @@ import {
   parseSession,
   projectFolder,
   readHistory,
+  recentRows,
   sessionAncestor,
   sortRows,
   STALE_MS,
@@ -76,9 +78,15 @@ const setup = (
     return { value: Object.keys(files).map(name => ({ name, kind: 'file', size: 1, mtimeMs: 0, isLink: false })) } as never
   })
   const reads: string[] = []
+  const ranges: { path: string; offset: number; length: number }[] = []
   on('fs.read', ($, e) => {
     reads.push(slashed(e))
     if (tree[slashed(e)]?.startsWith(BIG)) throw new Error('over 4 MiB')
+    const { offset, length } = e as { offset?: number; length?: number }
+    if (slashed(e) in tree && offset !== undefined && length !== undefined) {
+      ranges.push({ path: slashed(e), offset, length })
+      return { value: tree[slashed(e)]!.slice(offset, offset + length) } as never
+    }
     if (slashed(e) in tree) return { value: tree[slashed(e)] } as never
     const name = slashed(e).slice(DIR.length + 1)
     if (!(name in files)) throw new Error('ENOENT')
@@ -114,7 +122,7 @@ const setup = (
     runs.push([...argv])
     return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
   })
-  return { clock, panes, opens, runs, reads, tableCommands, lists: () => lists, tableReads: () => tableReads }
+  return { clock, panes, opens, runs, reads, ranges, tableCommands, lists: () => lists, tableReads: () => tableReads }
 }
 
 const attach = (surface: 'desktop' | 'mobile') => ({ surface, clientId: `${surface}:default` }) as never
@@ -417,14 +425,16 @@ test('on macOS the desktop files come from Application Support, and a gone deskt
 test('a transcript is read until it names a model, and a long one from its end', async ($, on) => {
   const PROJECTS = 'C:/Users/dev/.claude/projects'
   const reply = (model: string) => JSON.stringify({ message: { role: 'assistant', model } })
-  const { clock, reads } = setup(on, { '1.json': file(1, { name: 'Short' }), '2.json': file(2, { name: 'Long' }) }, {}, '1 900\n2 900\n', {
+  const { clock, reads, ranges } = setup(on, { '1.json': file(1, { name: 'Short' }), '2.json': file(2, { name: 'Long' }) }, {}, '1 900\n2 900\n', {
     [`${PROJECTS}/C--work-p1/s-1.jsonl`]: reply('claude-haiku-5-5'),
     [`${PROJECTS}/C--work-p2/s-2.jsonl`]: `${BIG}${reply('claude-opus-5-5')}\n`,
   })
   await $.session.start({ source: 'startup', cwd: 'C:/work/p3' } as never)
   await $.command.run({ command: 'sessions', args: '' } as never)
   await clock.advance(5_000)
-  expect(reads.filter(path => path.endsWith('s-1.jsonl'))).toHaveLength(1)
+  // The range reads look for the person's last message, not the model.
+  const isShort = (path: string) => path.endsWith('s-1.jsonl')
+  expect(reads.filter(isShort).length - ranges.filter(range => isShort(range.path)).length).toBe(1)
   const ui = await $.ui.mount({ plugin: 'sessions', surface: 'terminal', ...PANE })
   for (const model of ['claude-haiku-5-5', 'claude-opus-5-5']) {
     expect(await ui.findAll({ type: 'Text', text: `· ${model}` })).toHaveLength(1)
@@ -873,4 +883,156 @@ test('/sessions says why when no surface draws the pane', async ($, on) => {
   } finally {
     placed = { isPlaced: true }
   }
+})
+
+// A transcript line for a prompt sent ms before NOW; by default one the person typed.
+const prompt = (ms: number, fields: Record<string, unknown> = {}) =>
+  `${JSON.stringify({ type: 'user', origin: { kind: 'human' }, timestamp: new Date(NOW - ms).toISOString(), message: { role: 'user', content: 'hi' }, ...fields })}\n`
+const MIN = 60_000
+const PROJECTS = 'C:/Users/dev/.claude/projects'
+
+test('only what the person wrote counts as their last message', () => {
+  const own = prompt(60 * MIN)
+  expect(lastWritten(own)).toBe(NOW - 60 * MIN)
+  expect(lastWritten(own + prompt(30 * MIN) + prompt(90 * MIN))).toBe(NOW - 30 * MIN)
+  // Sent while Claude was working.
+  const queued = (origin: string) => prompt(5 * MIN, { type: 'attachment', origin: undefined, attachment: { type: 'queued_command', origin: { kind: origin } } })
+  expect(lastWritten(own + queued('human'))).toBe(NOW - 5 * MIN)
+
+  const others = [
+    prompt(MIN, { origin: { kind: 'peer', body: '"human"' } }),
+    prompt(MIN, { origin: { kind: 'task-notification' }, message: { content: '"human"' } }),
+    prompt(MIN, { origin: undefined, promptSource: 'sdk', turnOrigin: 'human' }), // a parent's opening prompt
+    prompt(MIN, { isMeta: true }),
+    prompt(MIN, { textNotTyped: true }),
+    prompt(MIN, { isSidechain: true }),
+    prompt(MIN, { type: 'assistant' }),
+    prompt(MIN, { timestamp: 'soon' }),
+    queued('peer'),
+    prompt(MIN).slice(0, -20), // still being written
+  ]
+  for (const other of others) expect(lastWritten(own + other)).toBe(NOW - 60 * MIN)
+  expect(lastWritten(others.join('\n'))).toBeUndefined()
+  expect(lastWritten('')).toBeUndefined()
+})
+
+test('recently used goes by the last message, not by activity or status', () => {
+  const row = (pid: number, usedAgo: number | undefined, activeAgo: number, status = 'idle') => ({
+    ...parseSession(file(pid, { updatedAt: NOW - activeAgo, status }))!,
+    usedAt: usedAgo === undefined ? undefined : NOW - usedAgo,
+  })
+  const rows = [row(1, undefined, 0, 'busy'), row(2, 9 * MIN, 0, 'busy'), row(3, 2 * MIN, 9 * MIN, 'closed'), row(4, undefined, 5 * MIN), row(5, 4 * MIN, MIN)]
+  expect(recentRows(rows).map(r => r.pid)).toEqual([3, 5, 2, 1, 4])
+  expect(rows.map(r => r.pid)).toEqual([1, 2, 3, 4, 5])
+})
+
+test('the history keeps when the person last wrote through a refresh that did not look', () => {
+  const row = parseSession(file(1, {}))!
+  const first = mergeHistory({}, [{ ...row, usedAt: NOW - MIN, usedTo: 10 }], NOW, () => 'ended')
+  const kept = readHistory(JSON.parse(JSON.stringify(first.history)))
+  expect(mergeHistory(kept, [row], NOW, () => 'ended').rows[0]).toMatchObject({ usedAt: NOW - MIN, usedTo: 10 })
+  expect(mergeHistory(kept, [], NOW, () => 'ended').rows[0]).toMatchObject({ status: 'ended', usedAt: NOW - MIN })
+  expect(readHistory({ 's-1': { ...first.history['s-1'], usedAt: 'x' } })['s-1']!.usedAt).toBeUndefined()
+})
+
+test('Recently used lists every session flat, last written in first, and the pick is kept', async ($, on) => {
+  const store: Record<string, unknown> = {
+    history: { 's-7': { ...parseSession(file(7, { name: 'Closed', hostSessionId: 'local_7', updatedAt: NOW - 90 * MIN }))!, seenAt: NOW - 80 * MIN } },
+  }
+  const { clock } = setup(
+    on,
+    {
+      '1.json': file(1, { name: 'Coordinator' }),
+      '5.json': file(5, { name: 'Sub', updatedAt: NOW - 50 * MIN }),
+      '6.json': file(6, { name: 'Busy sub', status: 'busy' }),
+      '8.json': file(8, { name: 'No transcript', updatedAt: NOW - 3 * MIN }),
+    },
+    {},
+    '1 900\n5 1\n6 1\n8 900\n',
+    {
+      [`${PROJECTS}/C--work-p1/s-1.jsonl`]: prompt(20 * MIN),
+      [`${PROJECTS}/C--work-p5/s-5.jsonl`]: prompt(4 * MIN),
+      [`${PROJECTS}/C--work-p6/s-6.jsonl`]: prompt(MIN, { origin: { kind: 'peer' } }),
+      [`${PROJECTS}/C--work-p7/s-7.jsonl`]: prompt(10 * MIN),
+    },
+    store,
+  )
+  await $.session.start({ source: 'startup', cwd: 'C:/work/p2' } as never)
+  await $.command.run({ command: 'sessions', args: '' } as never)
+  await clock.advance(0)
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ plugin: 'sessions', surface, ...PANE })
+    const names = async () =>
+      (await ui.findAll({ type: 'Text', text: /^(Coordinator|Sub|Busy sub|Closed|No transcript)$/ })).map(n => (n as { text: string }).text)
+    const nested = await names()
+    expect(await ui.findAll({ type: 'Text', text: /^└$/ })).toHaveLength(2)
+
+    await ui.press({ key: 'view' })
+    expect(await names()).toEqual(['Sub', 'Closed', 'Coordinator', 'Busy sub', 'No transcript'])
+    expect(await ui.findAll({ type: 'Text', text: /^└$/ })).toHaveLength(0)
+    expect(await ui.findAll({ type: 'Text', text: /^· in Coordinator$/ })).toHaveLength(2)
+    expect(await ui.findAll({ type: 'Text', text: /^· you wrote 4m ago$/ })).toHaveLength(1)
+    expect(await ui.findAll({ type: 'Text', text: /^· no message from you, active just now$/ })).toHaveLength(1)
+    expect(await ui.findAll({ type: 'Text', text: /^· active 3m ago$/ })).toHaveLength(1)
+    expect((await ui.findAll({ type: 'Button' })).map(b => (b as { key: string }).key).filter(key => key.startsWith('fold:'))).toEqual([])
+    expect(await ui.findAll({ key: 'switch:s-7' })).toHaveLength(1)
+
+    // A new session opens with the view last picked.
+    await $.session.start({ source: 'startup', cwd: 'C:/work/p2' } as never)
+    expect(await names()).toEqual(['Sub', 'Closed', 'Coordinator', 'Busy sub', 'No transcript'])
+
+    await ui.press({ key: 'view' })
+    expect(await names()).toEqual(nested)
+    await ui.unmount()
+  }
+})
+
+test('a transcript is searched from its end once, then only what was added is read', async ($, on) => {
+  const path = `${PROJECTS}/C--work-p1/s-1.jsonl`
+  const noise = `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', model: 'm', content: 'x'.repeat(1000) } })}\n`
+  // The message straddles the edge of the last 1 MiB, with 1.5 MiB before it.
+  const message = prompt(30 * MIN)
+  const after = noise.repeat(Math.floor((1024 * 1024) / noise.length))
+  const pad = 1024 * 1024 - after.length - Math.floor(message.length / 2)
+  const tree = { [path]: `${noise.repeat(1500)}${message}${after}${' '.repeat(pad - 1)}\n` }
+  const { clock, ranges } = setup(on, { '1.json': file(1, { name: 'Long' }) }, {}, '', tree)
+  await $.session.start({ source: 'startup', cwd: 'C:/work/p2' } as never)
+  await $.command.run({ command: 'sessions', args: '' } as never)
+  await clock.advance(0)
+  const ui = await $.ui.mount({ plugin: 'sessions', surface: 'terminal', ...PANE })
+  await ui.press({ key: 'view' })
+  expect(await ui.findAll({ type: 'Text', text: /^· you wrote 30m ago$/ })).toHaveLength(1)
+  expect(ranges).toHaveLength(2)
+
+  await clock.advance(5_000)
+  expect(ranges).toHaveLength(2)
+  const was = tree[path]!.length
+  // Caught half written, the line is read again once it is whole.
+  const next = prompt(2 * MIN)
+  tree[path] += next.slice(0, 40)
+  await clock.advance(5_000)
+  expect(await ui.findAll({ type: 'Text', text: /^· you wrote 30m ago$/ })).toHaveLength(1)
+  tree[path] += next.slice(40)
+  await clock.advance(5_000)
+  expect(ranges.at(-1)).toEqual({ path, offset: was, length: next.length })
+  expect(await ui.findAll({ type: 'Text', text: /^· you wrote 2m ago$/ })).toHaveLength(1)
+  await ui.unmount()
+})
+
+test('a session started by one that has since closed keeps its parent', async ($, on) => {
+  const FOLDER = 'C:/AppData/Claude/claude-code-sessions/org/user'
+  const parent = { ...parseSession(file(1, { name: 'Parent', hostSessionId: 'local_1' }))!, pid: undefined, status: 'closed', seenAt: NOW - MIN }
+  const { clock } = setup(
+    on,
+    { '2.json': file(2, { name: 'Started', hostSessionId: 'local_2' }) },
+    { APPDATA: 'C:\\AppData' },
+    '',
+    { [`${FOLDER}/local_2.json`]: JSON.stringify({ model: 'm', spawnedFrom: { sessionId: 'local_1' } }) },
+    { history: { 's-1': parent } },
+  )
+  await $.session.start({ source: 'startup', cwd: 'C:/work/p2' } as never)
+  await $.command.run({ command: 'sessions', args: '' } as never)
+  await clock.advance(0)
+  expect(await marks($)).toBe(1)
 })
