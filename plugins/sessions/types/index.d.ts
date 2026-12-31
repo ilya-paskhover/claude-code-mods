@@ -23,7 +23,17 @@ export type SessionRow = {
   // When this session's file was found gone: it is history now, status 'ended',
   // or 'closed' for one the desktop app started and can reopen.
   endedAt?: number
+  // When the person last wrote in this session, from its transcript. Undefined
+  // with usedTo set: the transcript holds no message of theirs.
+  usedAt?: number
+  // How many bytes of the transcript usedAt covers, so only what was added
+  // since is read next time.
+  usedTo?: number
 }
+
+// tree: sessions under the one that started them. recent: one flat list, the
+// session the person last wrote in first.
+export type View = 'tree' | 'recent'
 
 declare module 'claude-code' {
   interface PluginState {
@@ -39,6 +49,8 @@ declare module 'claude-code' {
       // Session id to true for a row whose sessions under it are folded away.
       folded: Record<string, boolean>
       showEnded: boolean
+      // '' until the stored pick is read.
+      view: View | ''
     }
   }
 }

@@ -1,14 +1,17 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
-import type { SessionRow } from '../types'
+import type { SessionRow, View } from '../types'
 import {
   ago,
+  agoText,
   cloudSessionId,
   dropEnded,
   foldRows,
+  type History,
   isGone,
   HISTORY_MS,
+  lastWritten,
   legend,
   look,
   mergeHistory,
@@ -20,6 +23,7 @@ import {
   parseSession,
   projectFolder,
   readHistory,
+  recentRows,
   sessionAncestor,
   sortRows,
   switchLink,
@@ -40,6 +44,8 @@ const REMOTE_SERVER = 'claude-code-remote'
 const CLOUD_LIMIT = 50
 // $.store key: every session seen in the last HISTORY_MS, kept across sessions.
 const HISTORY_KEY = 'history'
+// $.store key: the view last picked, which the next session opens with.
+const VIEW_KEY = 'view'
 
 const rows = atom({ plugin: 'sessions', key: 'rows' } as const, [])
 const sessionId = atom({ plugin: 'sessions', key: 'sessionId' } as const, '')
@@ -57,6 +63,7 @@ const parents = atom({ plugin: 'sessions', key: 'parents' } as const, {})
 const models = atom({ plugin: 'sessions', key: 'models' } as const, {})
 const folded = atom({ plugin: 'sessions', key: 'folded' } as const, {})
 const showEnded = atom({ plugin: 'sessions', key: 'showEnded' } as const, true)
+const view = atom({ plugin: 'sessions', key: 'view' } as const, '')
 // A lookup that couldn't finish (process table unread, a session file mid-write,
 // no model in the transcript yet) is tried again after this long, not every refresh.
 const RETRY_MS = 60_000
@@ -67,10 +74,18 @@ const retryParent = new Map<string, { at: number; wait: number }>()
 const retryModel = new Map<string, number>()
 // What $.fs.read refuses: a long session's transcript passes it.
 const READ_LIMIT = 4 * 1024 * 1024
+// A transcript is searched for the person's last message from its end, this
+// much at a time: it is usually near the end, and a transcript can pass 20 MiB.
+const CHUNK = 1024 * 1024
+// Gone sessions whose transcript this process has read since they went: nothing
+// is added to it any more.
+const settled = new Set<string>()
 
 // unreadable: the pids whose session file couldn't be read this time, so those
 // sessions may still be running though missing from found.
-type Listing = { found: SessionRow[]; problem: string; unreadable?: ReadonlySet<number> }
+// usage: what readUsage learned, for sessions in found and in the history.
+type Usage = ReadonlyMap<string, Pick<SessionRow, 'usedAt' | 'usedTo'>>
+type Listing = { found: SessionRow[]; problem: string; unreadable?: ReadonlySet<number>; usage?: Usage }
 
 async function sessionsDir($: EngineInterface) {
   const config = await $.env.get('CLAUDE_CONFIG_DIR')
@@ -164,11 +179,13 @@ async function readTranscript($: EngineInterface, folder: string, name: string) 
 // Other sessions take the model from their transcript. shortcut: a transcript's
 // model is kept once found, so a later /model never shows for those sessions;
 // reread if that matters.
-async function addDetails($: EngineInterface, found: SessionRow[], dir: string) {
+async function addDetails($: EngineInterface, found: SessionRow[], dir: string, kept: History) {
   const folders = found.some(row => row.hostSessionId !== undefined) ? await desktopFolders($) : []
   const known = await read($, models)
   const at = await $.clock.now()
-  const idOfHost = new Map(found.flatMap(row => (row.hostSessionId === undefined ? [] : [[row.hostSessionId, row.id] as const])))
+  // Sessions in the history count as parents too: the app stops the process of
+  // an idle session, often the coordinator of the ones still running.
+  const idOfHost = new Map([...Object.values(kept), ...found].flatMap(row => (row.hostSessionId === undefined ? [] : [[row.hostSessionId, row.id] as const])))
   const learned: Record<string, string> = {}
   const detailed: SessionRow[] = []
   for (const row of found) {
@@ -192,8 +209,52 @@ async function addDetails($: EngineInterface, found: SessionRow[], dir: string) 
   return detailed
 }
 
-// full false: parents and models only as earlier refreshes stored them, so no
+// full false: parents, models and usage only as earlier refreshes stored them, so no
 // process or transcript is read.
+// When the person last wrote in the transcript at path, looking back from size
+// to from, and how far that covers: not past a line still being written.
+async function searchTranscript($: EngineInterface, path: string, from: number, size: number) {
+  let carry = ''
+  let to = size
+  for (let end = size; end > from; ) {
+    const start = Math.max(from, end - CHUNK)
+    const text = (await $.fs.read(path, { offset: start, length: end - start })) + carry
+    if (end === size && !text.endsWith('\n')) to = from
+    const usedAt = lastWritten(text)
+    if (usedAt !== undefined) return { usedAt, usedTo: to }
+    // The line this chunk's start cut is finished by the chunk before it.
+    carry = text.slice(0, text.indexOf('\n') + 1 || text.length)
+    end = start
+  }
+  return { usedAt: undefined, usedTo: to }
+}
+
+// Fills in usedAt from the transcripts, for the sessions listed now and, once,
+// for each one in the history that has gone: it may have been written in after
+// the last refresh that saw it.
+async function readUsage($: EngineInterface, found: readonly SessionRow[], kept: History, dir: string) {
+  const usage = new Map<string, Pick<SessionRow, 'usedAt' | 'usedTo'>>()
+  const listed = new Set(found.map(row => row.id))
+  const gone = Object.values(kept).filter(row => !listed.has(row.id) && !settled.has(row.id))
+  for (const id of listed) settled.delete(id)
+  const folders = new Map<string, Awaited<ReturnType<typeof $.fs.list>>>()
+  for (const row of [...found, ...gone]) {
+    const folder = `${dir.replace(/sessions$/, 'projects')}/${projectFolder(row.cwd)}`
+    if (!folders.has(folder)) folders.set(folder, await $.fs.list(folder).catch(() => []))
+    const size = folders.get(folder)!.find(f => f.name === `${row.id}.jsonl`)?.size
+    const was = kept[row.id]
+    if (size !== undefined && size !== was?.usedTo) {
+      // Shorter than what was read: rewritten, so read again from the start.
+      const from = was?.usedTo === undefined || was.usedTo > size ? 0 : was.usedTo
+      const read = await searchTranscript($, `${folder}/${row.id}.jsonl`, from, size).catch(() => undefined)
+      if (read === undefined) continue
+      usage.set(row.id, { usedAt: read.usedAt ?? was?.usedAt, usedTo: read.usedTo })
+    }
+    if (!listed.has(row.id)) settled.add(row.id)
+  }
+  return usage
+}
+
 async function localRows($: EngineInterface, full: boolean): Promise<Listing> {
   const dir = await sessionsDir($)
   const found: SessionRow[] = []
@@ -221,7 +282,12 @@ async function localRows($: EngineInterface, full: boolean): Promise<Listing> {
     return { found: found.map(row => ({ ...row, parent: linked[row.id], model: named[row.id] })), problem, unreadable }
   }
   const linked = await linkParents($, found, unreadable.size)
-  return { found: dir === undefined ? linked : await addDetails($, linked, dir), problem, unreadable }
+  // Nothing readable: refresh drops this listing, so what a transcript said
+  // would be lost while its session counted as read.
+  if (dir === undefined || (problem !== '' && found.length === 0)) return { found: linked, problem, unreadable }
+  const kept = readHistory(await $.store.get(HISTORY_KEY).catch(() => undefined))
+  const detailed = await addDetails($, linked, dir, kept)
+  return { found: detailed, problem, unreadable, usage: await readUsage($, detailed, kept, dir) }
 }
 
 async function cloudRows($: EngineInterface): Promise<Listing> {
@@ -243,9 +309,10 @@ async function cloudRows($: EngineInterface): Promise<Listing> {
 // what any of them wrote last. shortcut: two refreshes racing can drop a row
 // one of them added; the next refresh puts a running session back, an ended
 // one is lost.
-async function withHistory($: EngineInterface, found: SessionRow[], at: number, missing: (row: SessionRow) => Missing) {
-  const kept = readHistory(await $.store.get(HISTORY_KEY).catch(() => undefined))
-  const { history, rows: merged } = mergeHistory(kept, found, at, missing)
+async function withHistory($: EngineInterface, found: SessionRow[], at: number, missing: (row: SessionRow) => Missing, usage: Usage = new Map()) {
+  const stored = readHistory(await $.store.get(HISTORY_KEY).catch(() => undefined))
+  const kept = Object.fromEntries(Object.entries(stored).map(([id, row]) => [id, { ...row, ...usage.get(id) }]))
+  const { history, rows: merged } = mergeHistory(kept, found.map(row => ({ ...row, ...usage.get(row.id) })), at, missing)
   await $.store.set(HISTORY_KEY, history).catch((err: unknown) => $.ui.log(`sessions: history not saved: ${String(err)}`, { to: 'debug' }))
   return merged
 }
@@ -253,13 +320,13 @@ async function withHistory($: EngineInterface, found: SessionRow[], at: number, 
 async function refresh($: EngineInterface, full = true) {
   const at = await $.clock.now()
   const isCloud = await read($, cloud)
-  const { found, problem, unreadable } = isCloud ? await cloudRows($) : await localRows($, full)
+  const { found, problem, unreadable, usage } = isCloud ? await cloudRows($) : await localRows($, full)
   // A cloud session off the page is kept until it is HISTORY_MS old, like the
   // page itself; a local one ended unless its own file was the unreadable one.
   const missing = (row: SessionRow): Missing =>
     isCloud ? (at - row.updatedAt > HISTORY_MS ? 'drop' : 'keep') : row.pid !== undefined && unreadable?.has(row.pid) ? 'keep' : 'ended'
   // A listing that failed outright says nothing about which sessions ended.
-  const listed = problem !== '' && found.length === 0 ? found : await withHistory($, found, at, missing)
+  const listed = problem !== '' && found.length === 0 ? found : await withHistory($, found, at, missing, usage)
   await update($, rows, () => sortRows(listed))
   await update($, error, () => problem)
   await update($, now, () => at)
@@ -273,6 +340,12 @@ async function clearEnded($: EngineInterface) {
   const kept = readHistory(await $.store.get(HISTORY_KEY).catch(() => undefined))
   await $.store.set(HISTORY_KEY, dropEnded(kept)).catch((err: unknown) => $.ui.log(`sessions: history not saved: ${String(err)}`, { to: 'debug' }))
   await update($, rows, list => list.filter(row => row.status !== 'ended'))
+}
+
+// The pick is kept for later sessions; ones already open keep their own.
+async function pickView($: EngineInterface, picked: View) {
+  await update($, view, () => picked)
+  await $.store.set(VIEW_KEY, picked).catch((err: unknown) => $.ui.log(`sessions: view not saved: ${String(err)}`, { to: 'debug' }))
 }
 
 // Hands the link to the OS, which passes it to the desktop app.
@@ -339,6 +412,11 @@ export const register: Register = on => {
     const remoteId = await $.env.get('CLAUDE_CODE_REMOTE_SESSION_ID')
     const id = isCloud && remoteId !== undefined ? cloudSessionId(remoteId) : await $.session.id()
     await update($, sessionId, () => id)
+    // Once per session: a reload fires this again and must keep the view it has.
+    if ((await read($, view)) === '') {
+      const picked = await $.store.get(VIEW_KEY).catch(() => undefined)
+      await update($, view, () => (picked === 'recent' ? 'recent' : 'tree'))
+    }
     if (await isPaneUp($).catch(() => false)) {
       await openQuickly($)
       await startTicking($)
@@ -381,7 +459,14 @@ export const register: Register = on => {
     const at = await read($, now)
     const problem = await read($, error)
     // Cloud sessions stay listed after they stop: recent ones, not running ones.
-    const kind = (await read($, cloud)) ? 'recent' : 'running'
+    const isCloud = await read($, cloud)
+    const kind = isCloud ? 'recent' : 'running'
+    // A cloud session's transcript isn't here to say when the person last wrote.
+    const isRecent = !isCloud && (await read($, view)) === 'recent'
+    const names = new Map(all.map(row => [row.id, row.name]))
+    const shown = isRecent
+      ? recentRows(list).map(row => ({ row, depth: 0, under: 0, isFolded: false }))
+      : foldRows(nestRows(list), foldedIds)
     const days = Math.round(HISTORY_MS / 86_400_000)
 
     return (
@@ -391,6 +476,13 @@ export const register: Register = on => {
             <Text key={`count:${label}`} color={color} dimColor={isDim}>{dot} {count} {label}</Text>
           ))}
           <Button key="refresh" label="Refresh" onPress={() => refresh($)} />
+          {isCloud ? null : (
+            <Button
+              key="view"
+              label={isRecent ? 'Show nested' : 'Show recently used'}
+              onPress={() => pickView($, isRecent ? 'tree' : 'recent')}
+            />
+          )}
           {ended > 0 ? (
             <Button
               key="ended"
@@ -403,10 +495,24 @@ export const register: Register = on => {
         {problem !== '' ? <Text color="error">{problem}</Text> : null}
         {problem === '' && all.length === 0 ? <Text dimColor>No {kind} sessions found.</Text> : null}
         {ended > 0 && isShowingEnded ? <Text dimColor>Ended and closed sessions stay listed for {days} days, or until Clear ended.</Text> : null}
-        {foldRows(nestRows(list), foldedIds).map(({ row, depth, under, isFolded }) => {
+        {shown.map(({ row, depth, under, isFolded }) => {
           const { dot, label, color, isDim } = look(row, at)
           // A closed session keeps Switch: the desktop app reopens it.
           const link = row.id === current ? undefined : switchLink(row)
+          const parentName = isRecent && typeof row.parent === 'string' ? names.get(row.parent) : undefined
+          const used =
+            row.usedAt !== undefined
+              ? `you wrote ${agoText(at - row.usedAt)}`
+              : row.usedTo !== undefined
+                ? 'no message from you yet'
+                : `active ${agoText(at - row.updatedAt)}`
+          const details = [
+            isRecent ? used : ago(at - row.updatedAt),
+            parentName === undefined ? undefined : `in ${parentName}`,
+            isRecent && row.id === current ? 'this session' : undefined,
+            row.model,
+            !isRecent && row.id === current ? 'this session' : undefined,
+          ].filter(part => part !== undefined)
           return (
             <Box key={row.id} flexDirection="column" paddingLeft={depth * 2}>
               <Box flexDirection="row" gap={1}>
@@ -427,9 +533,13 @@ export const register: Register = on => {
               </Box>
               <Box flexDirection="row" gap={1}>
                 <Text color={color} dimColor={isDim}>  {label}</Text>
-                <Text dimColor>· {ago(at - row.updatedAt)}</Text>
-                {row.model !== undefined ? <Text dimColor>· {row.model}</Text> : null}
-                {row.id === current ? <Text dimColor>· this session</Text> : null}
+                {isRecent ? (
+                  // One text: these are longer, and in a narrow pane separate
+                  // ones each wrap in a column of their own.
+                  <Text dimColor>· {details.join(' · ')}</Text>
+                ) : (
+                  details.map(part => <Text key={part} dimColor>· {part}</Text>)
+                )}
               </Box>
               {row.needs !== undefined ? <Text dimColor>  {row.needs}</Text> : null}
             </Box>
