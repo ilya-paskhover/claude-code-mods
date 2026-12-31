@@ -500,13 +500,19 @@ export const register: Register = on => {
           // A closed session keeps Switch: the desktop app reopens it.
           const link = row.id === current ? undefined : switchLink(row)
           const parentName = isRecent && typeof row.parent === 'string' ? names.get(row.parent) : undefined
-          const active = agoText(at - row.updatedAt)
           const used =
             row.usedAt !== undefined
               ? `you wrote ${agoText(at - row.usedAt)}`
               : row.usedTo !== undefined
-                ? `no message from you, active ${active}`
-                : `active ${active}`
+                ? 'no message from you yet'
+                : `active ${agoText(at - row.updatedAt)}`
+          const details = [
+            isRecent ? used : ago(at - row.updatedAt),
+            parentName === undefined ? undefined : `in ${parentName}`,
+            isRecent && row.id === current ? 'this session' : undefined,
+            row.model,
+            !isRecent && row.id === current ? 'this session' : undefined,
+          ].filter(part => part !== undefined)
           return (
             <Box key={row.id} flexDirection="column" paddingLeft={depth * 2}>
               <Box flexDirection="row" gap={1}>
@@ -527,10 +533,13 @@ export const register: Register = on => {
               </Box>
               <Box flexDirection="row" gap={1}>
                 <Text color={color} dimColor={isDim}>  {label}</Text>
-                <Text dimColor>· {isRecent ? used : ago(at - row.updatedAt)}</Text>
-                {parentName !== undefined ? <Text dimColor>· in {parentName}</Text> : null}
-                {row.model !== undefined ? <Text dimColor>· {row.model}</Text> : null}
-                {row.id === current ? <Text dimColor>· this session</Text> : null}
+                {isRecent ? (
+                  // One text: these are longer, and in a narrow pane separate
+                  // ones each wrap in a column of their own.
+                  <Text dimColor>· {details.join(' · ')}</Text>
+                ) : (
+                  details.map(part => <Text key={part} dimColor>· {part}</Text>)
+                )}
               </Box>
               {row.needs !== undefined ? <Text dimColor>  {row.needs}</Text> : null}
             </Box>
