@@ -993,7 +993,7 @@ test('a transcript is searched from its end once, then only what was added is re
   const noise = `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', model: 'm', content: 'x'.repeat(1000) } })}\n`
   // The message straddles the edge of the last 1 MiB, with 1.5 MiB before it.
   const message = prompt(30 * MIN)
-  const after = noise.repeat(Math.floor((1024 * 1024) / noise.length))
+  const after = noise.repeat(Math.floor((1024 * 1024) / noise.length) - 1)
   const pad = 1024 * 1024 - after.length - Math.floor(message.length / 2)
   const tree = { [path]: `${noise.repeat(1500)}${message}${after}${' '.repeat(pad - 1)}\n` }
   const { clock, ranges } = setup(on, { '1.json': file(1, { name: 'Long' }) }, {}, '', tree)
