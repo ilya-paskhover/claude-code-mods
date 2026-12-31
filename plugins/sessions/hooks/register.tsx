@@ -63,7 +63,7 @@ const parents = atom({ plugin: 'sessions', key: 'parents' } as const, {})
 const models = atom({ plugin: 'sessions', key: 'models' } as const, {})
 const folded = atom({ plugin: 'sessions', key: 'folded' } as const, {})
 const showEnded = atom({ plugin: 'sessions', key: 'showEnded' } as const, true)
-const view = atom({ plugin: 'sessions', key: 'view' } as const, 'tree')
+const view = atom({ plugin: 'sessions', key: 'view' } as const, '')
 // A lookup that couldn't finish (process table unread, a session file mid-write,
 // no model in the transcript yet) is tried again after this long, not every refresh.
 const RETRY_MS = 60_000
@@ -282,7 +282,9 @@ async function localRows($: EngineInterface, full: boolean): Promise<Listing> {
     return { found: found.map(row => ({ ...row, parent: linked[row.id], model: named[row.id] })), problem, unreadable }
   }
   const linked = await linkParents($, found, unreadable.size)
-  if (dir === undefined) return { found: linked, problem, unreadable }
+  // Nothing readable: refresh drops this listing, so what a transcript said
+  // would be lost while its session counted as read.
+  if (dir === undefined || (problem !== '' && found.length === 0)) return { found: linked, problem, unreadable }
   const kept = readHistory(await $.store.get(HISTORY_KEY).catch(() => undefined))
   const detailed = await addDetails($, linked, dir, kept)
   return { found: detailed, problem, unreadable, usage: await readUsage($, detailed, kept, dir) }
@@ -410,8 +412,11 @@ export const register: Register = on => {
     const remoteId = await $.env.get('CLAUDE_CODE_REMOTE_SESSION_ID')
     const id = isCloud && remoteId !== undefined ? cloudSessionId(remoteId) : await $.session.id()
     await update($, sessionId, () => id)
-    const picked = await $.store.get(VIEW_KEY).catch(() => undefined)
-    if (picked === 'recent' || picked === 'tree') await update($, view, () => picked)
+    // Once per session: a reload fires this again and must keep the view it has.
+    if ((await read($, view)) === '') {
+      const picked = await $.store.get(VIEW_KEY).catch(() => undefined)
+      await update($, view, () => (picked === 'recent' ? 'recent' : 'tree'))
+    }
     if (await isPaneUp($).catch(() => false)) {
       await openQuickly($)
       await startTicking($)

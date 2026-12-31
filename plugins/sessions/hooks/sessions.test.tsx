@@ -33,7 +33,9 @@ const DIR = 'C:/Users/dev/.claude/sessions'
 const slashed = (e: unknown) => {
   const path = (e as { path: string }).path.replace(/\\/g, '/')
   // On Windows the macOS test's rooted path gets the current drive, so drop that too.
-  const at = path.search(/C:\/|\/Users\/dev\/Library\//)
+  // That one goes first: with C: as the current drive, C:/ matches it too.
+  const mac = path.indexOf('/Users/dev/Library/')
+  const at = mac < 0 ? path.search(/C:\//) : mac
   return at < 0 ? path : path.slice(at)
 }
 const NOW = Date.UTC(2026, 9, 9, 12, 0)
@@ -978,7 +980,7 @@ test('Recently used lists every session flat, last written in first, and the pic
     expect((await ui.findAll({ type: 'Button' })).map(b => (b as { key: string }).key).filter(key => key.startsWith('fold:'))).toEqual([])
     expect(await ui.findAll({ key: 'switch:s-7' })).toHaveLength(1)
 
-    // A new session opens with the view last picked.
+    // A reload keeps the view.
     await $.session.start({ source: 'startup', cwd: 'C:/work/p2' } as never)
     expect(await names()).toEqual(['Sub', 'Closed', 'Coordinator', 'Busy sub', 'No transcript'])
 
@@ -1035,4 +1037,36 @@ test('a session started by one that has since closed keeps its parent', async ($
   await $.command.run({ command: 'sessions', args: '' } as never)
   await clock.advance(0)
   expect(await marks($)).toBe(1)
+})
+
+test('a new session opens with the view last picked, and a reload keeps its own', async ($, on) => {
+  // Other sessions keep picking Recently used, whatever this one stores.
+  on('store.get', { key: 'view' }, () => ({ value: 'recent' }) as never)
+  const { clock } = setup(on, { '1.json': file(1, { name: 'Parent' }), '5.json': file(5, { name: 'Child' }) }, {}, '1 900\n5 1\n')
+  await $.session.start({ source: 'startup', cwd: 'C:/work/p2' } as never)
+  await $.command.run({ command: 'sessions', args: '' } as never)
+  await clock.advance(0)
+  expect(await marks($)).toBe(0)
+  const ui = await $.ui.mount({ plugin: 'sessions', surface: 'desktop', ...PANE })
+  expect(await ui.find({ key: 'view' })).toMatchObject({ text: 'Show nested' })
+  await ui.press({ key: 'view' })
+  await ui.unmount()
+  await $.session.start({ source: 'startup', cwd: 'C:/work/p2' } as never)
+  expect(await marks($)).toBe(1)
+})
+
+test('a refresh that can read no session file does not use up a gone session\'s transcript', async ($, on) => {
+  const files: Record<string, string> = { '2.json': '{half written' }
+  const { clock } = setup(on, files, {}, '', { [`${PROJECTS}/C--work-p7/s-7.jsonl`]: prompt(10 * MIN) }, {
+    view: 'recent',
+    history: { 's-7': { ...parseSession(file(7, { name: 'Closed', hostSessionId: 'local_7' }))!, seenAt: NOW - MIN } },
+  })
+  await $.session.start({ source: 'startup', cwd: 'C:/work/p2' } as never)
+  await $.command.run({ command: 'sessions', args: '' } as never)
+  await clock.advance(0)
+  files['2.json'] = file(2, { name: 'Here' })
+  await clock.advance(5_000)
+  const ui = await $.ui.mount({ plugin: 'sessions', surface: 'desktop', ...PANE })
+  expect(await ui.findAll({ type: 'Text', text: /^· you wrote 10m ago$/ })).toHaveLength(1)
+  await ui.unmount()
 })

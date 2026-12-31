@@ -49,7 +49,8 @@ declare module 'claude-code' {
       // Session id to true for a row whose sessions under it are folded away.
       folded: Record<string, boolean>
       showEnded: boolean
-      view: View
+      // '' until the stored pick is read.
+      view: View | ''
     }
   }
 }
